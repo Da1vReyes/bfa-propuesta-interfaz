@@ -190,6 +190,9 @@ export function PanelAdmin({ admin }: { admin: Admin }) {
   const test = 'id' in vista ? admin.estado.tests.find((t) => t.id === vista.id) : undefined;
   const alumno = 'id' in vista ? admin.estado.alumnos.find((a) => a.id === vista.id) : undefined;
   /** `deshacible` solo después de borrar algo; si no, se olvida lo que había para deshacer. */
+  useEffect(() => {
+    if (admin.error) setAviso(admin.error);
+  }, [admin.error]);
   const avisar = (texto: string, deshacible = false) => {
     if (!deshacible) admin.olvidarDeshacer();
     setAviso(texto);
@@ -234,6 +237,14 @@ export function PanelAdmin({ admin }: { admin: Admin }) {
         );
       case 'resultados':
         if (!alumno) break;
+        if (admin.resultadoDe && alumno.evaluacion?.id)
+          return (
+            <ResultadoAlumno
+              cargar={() => admin.resultadoDe!(alumno.evaluacion!.id!)}
+              alVolver={() => setVista({ en: 'alumno', id: alumno.id })}
+              nombre={alumno.nombres}
+            />
+          );
         return (
           <Perfil
             resultado={RESULTADO_PUBLICADO}
@@ -426,7 +437,10 @@ function ListaTests({ admin, alAbrir }: { admin: Admin; alAbrir: (id: number) =>
           className="pb-tarjeta-form pb-entra"
           onSubmit={(e) => {
             e.preventDefault();
-            if (listo) alAbrir(admin.crearTest(codigo.trim().toUpperCase(), nombre.trim()));
+            if (listo)
+              void Promise.resolve(
+                admin.crearTest(codigo.trim().toUpperCase(), nombre.trim()),
+              ).then(alAbrir);
           }}
         >
           <div className="pb-campos-fila">
@@ -1039,9 +1053,10 @@ const NOMBRES_DEMO = TEST_EJEMPLO.subpruebas.filter((s) => SUBPRUEBAS_DEMO.inclu
 function estadoAlumno(a: AlumnoAdmin): { texto: string; avance: number | null } {
   if (!a.evaluacion) return { texto: a.habilitado ? 'Sin empezar' : 'Sin acceso', avance: null };
   if (a.evaluacion.estado === 'FINALIZADA') return { texto: 'Terminó', avance: 1 };
+  const total = a.evaluacion.total ?? totalSubpruebasDemo;
   return {
-    texto: `En curso · ${a.evaluacion.cerradas} de ${totalSubpruebasDemo}`,
-    avance: a.evaluacion.cerradas / totalSubpruebasDemo,
+    texto: `En curso · ${a.evaluacion.cerradas} de ${total}`,
+    avance: a.evaluacion.cerradas / total,
   };
 }
 
@@ -1248,16 +1263,22 @@ function DetalleAlumno({
             Quitar alumno
           </button>
           <div className="pb-acciones">
-            {ev && (
+            {(!ev || ev.estado === 'FINALIZADA' || !admin.resultadoDe) && (
               <button
                 className="pb-boton pb-boton--suave"
                 type="button"
                 onClick={() => {
-                  admin.reiniciarEvaluacion(alumno.id);
-                  avisar(`Evaluación de ${alumno.nombres} reiniciada`, true);
+                  void Promise.resolve(admin.reiniciarEvaluacion(alumno.id)).then(() =>
+                    avisar(
+                      ev && !admin.resultadoDe
+                        ? `Evaluación de ${alumno.nombres} reiniciada`
+                        : `Nueva evaluación asignada a ${alumno.nombres}`,
+                      Boolean(ev) && !admin.resultadoDe,
+                    ),
+                  );
                 }}
               >
-                Reiniciar
+                {ev && !admin.resultadoDe ? 'Reiniciar' : 'Asignar evaluación'}
               </button>
             )}
             {ev?.estado === 'FINALIZADA' && (
@@ -1297,7 +1318,7 @@ function DetalleAlumno({
       </div>
       <h2 className="pb-seccion">Avance</h2>
       <ol className="pb-avance-lista">
-        {NOMBRES_DEMO.map((s, i) => {
+        {(admin.estado.subpruebasBfa ?? NOMBRES_DEMO).map((s, i) => {
           const estado = estadoDe(i);
           return (
             <li key={s.codigo} data-estado={estado}>
@@ -1312,4 +1333,31 @@ function DetalleAlumno({
       </ol>
     </Hoja>
   );
+}
+
+/** Perfil real (E9) de un alumno, cargado desde la API. */
+function ResultadoAlumno({
+  cargar,
+  alVolver,
+  nombre,
+}: {
+  cargar: () => Promise<import('../../resultados/tipos').ResultadoResponse>;
+  alVolver: () => void;
+  nombre: string;
+}) {
+  const [resultado, setResultado] = useState<
+    import('../../resultados/tipos').ResultadoResponse | null
+  >(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    cargar().then(setResultado, (e: Error) => setError(e.message));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  if (error || !resultado)
+    return (
+      <Hoja angosta>
+        <p className="pb-sub pb-centrado">{error ?? 'Cargando resultados…'}</p>
+      </Hoja>
+    );
+  return <Perfil resultado={resultado} alVolver={alVolver} textoVolver={`Volver a ${nombre}`} />;
 }

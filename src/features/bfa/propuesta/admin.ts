@@ -4,6 +4,7 @@
 import { useEffect, useState } from 'react';
 import type { EstadoVersion, OpcionRespuesta, PreguntaResponse } from '../../administracion/tipos';
 import type { EstadoEvaluacion, SujetoResponse } from '../../evaluacion/tipos';
+import type { ResultadoResponse } from '../../resultados/tipos';
 import { PREGUNTAS_EJEMPLO, SUBPRUEBAS_DEMO, TEST_EJEMPLO, instruccionesDe } from './datosEjemplo';
 
 export interface PreguntaAdmin extends PreguntaResponse {
@@ -13,6 +14,8 @@ export interface PreguntaAdmin extends PreguntaResponse {
 }
 
 export interface SubpruebaAdmin {
+  /** Id de la configuración en el backend (modo API). */
+  idConfiguracion?: number;
   codigo: string;
   nombre: string;
   tiempoLimiteSegundos: number | null;
@@ -35,12 +38,50 @@ export interface AlumnoAdmin extends SujetoResponse {
   periodo: string;
   /** Puede iniciar la batería. */
   habilitado: boolean;
-  evaluacion: { estado: EstadoEvaluacion; cerradas: number } | null;
+  evaluacion: { id?: number; estado: EstadoEvaluacion; cerradas: number; total?: number } | null;
 }
 
 export interface EstadoAdmin {
   tests: TestAdmin[];
   alumnos: AlumnoAdmin[];
+  /** Subpruebas que aplica la batería, para el avance de cada alumno (modo API). */
+  subpruebasBfa?: { codigo: string; nombre: string }[];
+}
+
+type Accion = void | Promise<void>;
+
+/** Lo que el panel necesita. Lo cumplen los datos de ejemplo ({@link useAdmin}) y la API. */
+export interface Admin {
+  estado: EstadoAdmin;
+  puedeDeshacer: boolean;
+  deshacer: () => void;
+  olvidarDeshacer: () => void;
+  /** Último error de la API, para mostrarlo en el aviso. */
+  error?: string | null;
+  crearTest: (codigo: string, nombre: string) => number | Promise<number>;
+  renombrarTest: (id: number, datos: { codigo?: string; nombre?: string }) => Accion;
+  eliminarTest: (id: number) => Accion;
+  cambiarVersion: (id: number, accion: 'publicar' | 'retirar' | 'nueva') => Accion;
+  cambiarSubprueba: (
+    id: number,
+    codigo: string,
+    datos: Partial<Pick<SubpruebaAdmin, 'tiempoLimiteSegundos' | 'instrucciones'>>,
+  ) => Accion;
+  guardarPregunta: (
+    id: number,
+    codigo: string,
+    p: Omit<PreguntaAdmin, 'id'> & { id?: number },
+  ) => Accion;
+  moverPregunta: (id: number, codigo: string, preguntaId: number, delta: -1 | 1) => Accion;
+  eliminarPregunta: (id: number, codigo: string, preguntaId: number) => Accion;
+  agregarAlumno: (
+    datos: Pick<AlumnoAdmin, 'identificadorInstitucional' | 'nombres' | 'apellidos'>,
+  ) => Accion;
+  alternarAcceso: (id: number) => Accion;
+  reiniciarEvaluacion: (id: number) => Accion;
+  eliminarAlumno: (id: number) => Accion;
+  /** E9 del alumno (modo API); sin él se muestra el perfil de ejemplo. */
+  resultadoDe?: (idEvaluacion: number) => Promise<ResultadoResponse>;
 }
 
 /* ---------- Datos de ejemplo ---------- */
@@ -179,7 +220,7 @@ const renumerar = (ps: PreguntaAdmin[]) =>
   ps.map((x, i) => ({ ...x, numeroVisible: i + 1, ordenPresentacion: i + 1 }));
 
 /** Estado del admin, guardado en sessionStorage para que sobreviva a recargar. */
-export function useAdmin() {
+export function useAdmin(): Admin {
   const [estado, setEstado] = useState<EstadoAdmin>(() => {
     try {
       return (JSON.parse(sessionStorage.getItem(CLAVE) ?? 'null') as EstadoAdmin | null) ?? INICIAL;
@@ -331,11 +372,19 @@ export function useAdmin() {
     reiniciarEvaluacion: (id: number) =>
       borrando((e) => ({
         ...e,
-        alumnos: e.alumnos.map((a) => (a.id === id ? { ...a, evaluacion: null } : a)),
+        alumnos: e.alumnos.map((a) =>
+          a.id !== id
+            ? a
+            : {
+                ...a,
+                evaluacion:
+                  a.evaluacion?.estado === 'EN_CURSO'
+                    ? null
+                    : { estado: 'EN_CURSO' as const, cerradas: 0 },
+              },
+        ),
       })),
     eliminarAlumno: (id: number) =>
       borrando((e) => ({ ...e, alumnos: e.alumnos.filter((a) => a.id !== id) })),
   };
 }
-
-export type Admin = ReturnType<typeof useAdmin>;

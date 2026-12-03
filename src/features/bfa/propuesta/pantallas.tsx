@@ -380,10 +380,13 @@ export function Subprueba({
   datos,
   nombre,
   alTerminar,
+  alResponder,
 }: {
   datos: PreguntasSubpruebaResponse;
   nombre: string;
   alTerminar: (porTiempo: boolean) => void;
+  /** E7: guarda cada respuesta en el servidor (modo API). */
+  alResponder?: (preguntaId: number, opcion: string) => Promise<unknown>;
 }) {
   const p = presentacionDe(datos.codigo);
   const [i, setI] = useState(0);
@@ -397,7 +400,8 @@ export function Subprueba({
   const elegir = (letra: string) => {
     setRespuestas({ ...respuestas, [pregunta.id]: letra });
     setGuardando(true);
-    setTimeout(() => setGuardando(false), 500);
+    if (alResponder) void alResponder(pregunta.id, letra).finally(() => setGuardando(false));
+    else setTimeout(() => setGuardando(false), 500);
   };
 
   return (
@@ -459,14 +463,25 @@ export function FluidezVerbal({
   palabrasIniciales,
   segundosIniciales,
   alTerminar,
+  alCambiar,
 }: {
   letra: string;
   maximo: number;
   palabrasIniciales: PalabraRegistrada[];
   segundosIniciales: number;
   alTerminar: (porTiempo: boolean) => void;
+  /** E7 de FV: guarda la lista completa en el servidor (modo API). */
+  alCambiar?: (palabras: PalabraRegistrada[]) => void;
 }) {
-  const [palabras, setPalabras] = useState(palabrasIniciales);
+  const [palabras, setPalabrasLocal] = useState(palabrasIniciales);
+  const setPalabras = (
+    nuevas: PalabraRegistrada[] | ((ps: PalabraRegistrada[]) => PalabraRegistrada[]),
+  ) =>
+    setPalabrasLocal((ps) => {
+      const lista = typeof nuevas === 'function' ? nuevas(ps) : nuevas;
+      alCambiar?.(lista);
+      return lista;
+    });
   const [texto, setTexto] = useState('');
   const segundos = useCuentaAtras(segundosIniciales, () => alTerminar(true));
   const agregar = () => {
@@ -638,24 +653,37 @@ const DECISIONES: { valor: DecisionPalabra; texto: string }[] = [
 export function Revision({
   borrador,
   alPublicar,
+  alDecidir,
 }: {
   borrador: BorradorRevision;
-  alPublicar: () => void;
+  /** Recalcula (E11) y publica (E12); en modo API puede fallar con un mensaje. */
+  alPublicar: () => void | Promise<void>;
+  /** E10: guarda cada decisión en el servidor (modo API). */
+  alDecidir?: (respuestaId: number, decision: DecisionPalabra) => Promise<unknown>;
 }) {
   const [palabras, setPalabras] = useState(borrador.palabras);
   const [publicando, setPublicando] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const pendientes = palabras.filter((p) => p.decision === 'PENDIENTE').length;
   const validas = palabras.filter((p) => p.decision === 'VALIDA').length;
   const publicar = () => {
     setPublicando(true);
-    setTimeout(alPublicar, 700);
+    setError(null);
+    if (!alDecidir) {
+      setTimeout(alPublicar, 700);
+      return;
+    }
+    Promise.resolve(alPublicar()).catch((e: Error) => {
+      setError(e.message);
+      setPublicando(false);
+    });
   };
   return (
     <Hoja
       pie={
         <>
           <span className="pb-nota">
-            {pendientes ? `Faltan ${pendientes} por revisar` : 'Todo revisado'}
+            {error ?? (pendientes ? `Faltan ${pendientes} por revisar` : 'Todo revisado')}
           </span>
           <button
             className="pb-boton"
@@ -687,13 +715,14 @@ export function Revision({
                   type="button"
                   role="radio"
                   aria-checked={p.decision === d.valor}
-                  onClick={() =>
+                  onClick={() => {
                     setPalabras((ps) =>
                       ps.map((x) =>
                         x.respuestaId === p.respuestaId ? { ...x, decision: d.valor } : x,
                       ),
-                    )
-                  }
+                    );
+                    alDecidir?.(p.respuestaId, d.valor).catch((e: Error) => setError(e.message));
+                  }}
                 >
                   {d.texto}
                 </button>
